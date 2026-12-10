@@ -30,3 +30,16 @@ export async function deleteTranscription(id) {
   const res = await fetch(`${API_BASE}/${id}`, { method: 'DELETE' })
   if (!res.ok && res.status !== 204) throw new Error('delete failed')
 }
+
+export async function synthesizeSpeech(text, lang) {
+  const res = await fetch('/api/tts', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, lang }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(body.error || 'text-to-speech request failed')
+  }
+  return res.blob()
+}

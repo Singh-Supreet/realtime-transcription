@@ -42,7 +42,7 @@ export default function App() {
       setStatus({ message: 'Nothing to speak.', ok: false })
       return
     }
-    speak(text, language)
+    speak(text, language, (warning) => setStatus({ message: warning, ok: false }))
   }
 
   const handleSave = async () => {
@@ -104,7 +104,7 @@ export default function App() {
       <TapeLog
         rows={rows}
         onRefresh={loadHistory}
-        onSpeak={(text) => speak(text, language)}
+        onSpeak={(text) => speak(text, language, (warning) => setStatus({ message: warning, ok: false }))}
         onUpdate={handleUpdate}
         onDelete={handleDelete}
       />

@@ -1,19 +1,25 @@
-const path = require('path');
-const Database = require('better-sqlite3');
+const { Pool } = require('pg');
 
-// Relational database (SQLite) — chosen so the assignment runs with zero
-// external setup. Swapping to MySQL/PostgreSQL only requires replacing
-// this file with a client for that engine; the SQL below is portable.
-const db = new Database(path.join(__dirname, 'transcriptions.db'));
+// Relational database (PostgreSQL). Connection string is read from
+// DATABASE_URL (see .env.example); defaults to a local instance so this
+// still runs with `docker run -e POSTGRES_PASSWORD=postgres -e
+// POSTGRES_DB=transcriptions -p 5432:5432 postgres:16` and nothing else.
+const pool = new Pool({
+  connectionString:
+    process.env.DATABASE_URL ||
+    'postgresql://postgres:postgres@localhost:5432/transcriptions',
+});
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS transcriptions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    text TEXT NOT NULL,
-    language TEXT DEFAULT 'auto',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-`);
+async function ensureSchema() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS transcriptions (
+      id SERIAL PRIMARY KEY,
+      text TEXT NOT NULL,
+      language TEXT DEFAULT 'auto',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+  `);
+}
 
-module.exports = db;
+module.exports = { pool, ensureSchema };

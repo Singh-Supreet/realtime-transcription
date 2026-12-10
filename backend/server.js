@@ -17,69 +17,155 @@ app.use(express.static(path.join(__dirname, '..', 'public')));
 // ---------- CRUD API for transcription history ----------
 
 // CREATE
-app.post('/api/transcriptions', (req, res) => {
-  const { text, language } = req.body;
-  if (!text || !text.trim()) {
-    return res.status(400).json({ error: 'text is required' });
+app.post('/api/transcriptions', async (req, res, next) => {
+  try {
+    const { text, language } = req.body;
+    if (!text || !text.trim()) {
+      return res.status(400).json({ error: 'text is required' });
+    }
+    const { rows } = await db.pool.query(
+      'INSERT INTO transcriptions (text, language) VALUES ($1, $2) RETURNING *',
+      [text.trim(), language || 'auto']
+    );
+    res.status(201).json(rows[0]);
+  } catch (err) {
+    next(err);
   }
-  const stmt = db.prepare(
-    'INSERT INTO transcriptions (text, language) VALUES (?, ?)'
-  );
-  const info = stmt.run(text.trim(), language || 'auto');
-  const row = db
-    .prepare('SELECT * FROM transcriptions WHERE id = ?')
-    .get(info.lastInsertRowid);
-  res.status(201).json(row);
 });
 
 // READ all (dashboard history)
-app.get('/api/transcriptions', (req, res) => {
-  const rows = db
-    .prepare('SELECT * FROM transcriptions ORDER BY created_at DESC')
-    .all();
-  res.json(rows);
+app.get('/api/transcriptions', async (req, res, next) => {
+  try {
+    const { rows } = await db.pool.query(
+      'SELECT * FROM transcriptions ORDER BY created_at DESC'
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
 });
 
 // READ one
-app.get('/api/transcriptions/:id', (req, res) => {
-  const row = db
-    .prepare('SELECT * FROM transcriptions WHERE id = ?')
-    .get(req.params.id);
-  if (!row) return res.status(404).json({ error: 'not found' });
-  res.json(row);
+app.get('/api/transcriptions/:id', async (req, res, next) => {
+  try {
+    const { rows } = await db.pool.query(
+      'SELECT * FROM transcriptions WHERE id = $1',
+      [req.params.id]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'not found' });
+    res.json(rows[0]);
+  } catch (err) {
+    next(err);
+  }
 });
 
 // UPDATE
-app.put('/api/transcriptions/:id', (req, res) => {
-  const { text, language } = req.body;
-  const existing = db
-    .prepare('SELECT * FROM transcriptions WHERE id = ?')
-    .get(req.params.id);
-  if (!existing) return res.status(404).json({ error: 'not found' });
+app.put('/api/transcriptions/:id', async (req, res, next) => {
+  try {
+    const { text, language } = req.body;
+    const { rows: existingRows } = await db.pool.query(
+      'SELECT * FROM transcriptions WHERE id = $1',
+      [req.params.id]
+    );
+    const existing = existingRows[0];
+    if (!existing) return res.status(404).json({ error: 'not found' });
 
-  db.prepare(
-    `UPDATE transcriptions
-     SET text = ?, language = ?, updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(
-    text !== undefined ? text : existing.text,
-    language !== undefined ? language : existing.language,
-    req.params.id
-  );
-
-  const updated = db
-    .prepare('SELECT * FROM transcriptions WHERE id = ?')
-    .get(req.params.id);
-  res.json(updated);
+    const { rows } = await db.pool.query(
+      `UPDATE transcriptions
+       SET text = $1, language = $2, updated_at = now()
+       WHERE id = $3
+       RETURNING *`,
+      [
+        text !== undefined ? text : existing.text,
+        language !== undefined ? language : existing.language,
+        req.params.id,
+      ]
+    );
+    res.json(rows[0]);
+  } catch (err) {
+    next(err);
+  }
 });
 
 // DELETE
-app.delete('/api/transcriptions/:id', (req, res) => {
-  const info = db
-    .prepare('DELETE FROM transcriptions WHERE id = ?')
-    .run(req.params.id);
-  if (info.changes === 0) return res.status(404).json({ error: 'not found' });
-  res.status(204).end();
+app.delete('/api/transcriptions/:id', async (req, res, next) => {
+  try {
+    const { rowCount } = await db.pool.query(
+      'DELETE FROM transcriptions WHERE id = $1',
+      [req.params.id]
+    );
+    if (rowCount === 0) return res.status(404).json({ error: 'not found' });
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+// ---------- Text-to-speech (Deepgram) ----------
+// Browser-native SpeechSynthesis depends on whatever voices the user's OS
+// happens to have installed, which varies per machine — most systems have
+// no Hindi voice at all. Running TTS server-side via Deepgram means
+// playback doesn't depend on the client's machine.
+//
+// Deepgram's `/v1/models` catalog only lists Aura/Aura-2 voices (covers
+// de/en/es/fr/it/ja/nl on this account) — it does NOT list Flux TTS voices,
+// even though Flux models are directly callable and do cover more
+// languages, Hindi included. So: look the language up in the dynamic
+// Aura/Aura-2 catalog first, and fall back to a known-working Flux model
+// for languages (like Hindi) that only exist there.
+const FLUX_FALLBACK_MODELS = {
+  hi: 'flux-ajay-hi',
+};
+
+let ttsModelsPromise = null;
+async function getTtsModels() {
+  if (ttsModelsPromise) return ttsModelsPromise;
+  ttsModelsPromise = fetch('https://api.deepgram.com/v1/models', {
+    headers: { Authorization: `Token ${DEEPGRAM_API_KEY}` },
+  })
+    .then((r) => r.json())
+    .then((data) => data.tts || []);
+  return ttsModelsPromise;
+}
+
+async function pickTtsModel(lang) {
+  const models = await getTtsModels();
+  const match = models.find((m) => m.languages?.includes(lang));
+  if (match) return { model: match.canonical_name, endpoint: 'v1' };
+  if (FLUX_FALLBACK_MODELS[lang]) return { model: FLUX_FALLBACK_MODELS[lang], endpoint: 'v2' };
+  throw new Error(`no TTS model available for language "${lang}" on this Deepgram account`);
+}
+
+app.post('/api/tts', async (req, res) => {
+  if (!DEEPGRAM_API_KEY) {
+    return res.status(500).json({ error: 'DEEPGRAM_API_KEY not configured on server' });
+  }
+  const { text, lang } = req.body;
+  if (!text || !text.trim()) {
+    return res.status(400).json({ error: 'text is required' });
+  }
+  try {
+    const { model, endpoint } = await pickTtsModel(lang || 'en');
+    const dgRes = await fetch(`https://api.deepgram.com/${endpoint}/speak?model=${encodeURIComponent(model)}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Token ${DEEPGRAM_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ text }),
+    });
+    if (!dgRes.ok) {
+      const body = await dgRes.text();
+      console.error(`Deepgram TTS error ${dgRes.status}: ${body}`);
+      return res.status(502).json({ error: `deepgram tts error: ${dgRes.status}` });
+    }
+    res.setHeader('Content-Type', dgRes.headers.get('content-type') || 'audio/mpeg');
+    const buffer = Buffer.from(await dgRes.arrayBuffer());
+    res.send(buffer);
+  } catch (err) {
+    console.error('TTS error:', err.message);
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // Keep API errors as JSON (e.g. malformed request bodies) instead of
@@ -177,9 +263,16 @@ wss.on('connection', (clientWs, req) => {
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`Server running on http://localhost:${PORT}`);
-  if (!DEEPGRAM_API_KEY) {
-    console.warn('WARNING: DEEPGRAM_API_KEY is not set — real-time transcription will not work. See .env.example');
-  }
-});
+db.ensureSchema()
+  .then(() => {
+    server.listen(PORT, () => {
+      console.log(`Server running on http://localhost:${PORT}`);
+      if (!DEEPGRAM_API_KEY) {
+        console.warn('WARNING: DEEPGRAM_API_KEY is not set — real-time transcription will not work. See .env.example');
+      }
+    });
+  })
+  .catch((err) => {
+    console.error('Failed to connect to the database:', err.message);
+    process.exit(1);
+  });

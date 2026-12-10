@@ -8,10 +8,16 @@ operations through a dashboard.
 ## Tech stack
 
 - **Backend:** Node.js + Express
-- **Database:** SQLite (relational, via `better-sqlite3`) — zero setup
-  required for grading. The SQL used is portable; swapping to
-  MySQL/PostgreSQL only means replacing `backend/db.js` with a client for
-  that engine and keeping the same table schema/queries.
+- **Database:** PostgreSQL (relational), via the `pg` driver
+  (`backend/db.js`). Connection string comes from `DATABASE_URL` (see
+  `.env.example`); defaults to a local instance, e.g.:
+  ```bash
+  docker run -d --name realtime-transcription-pg \
+    -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=transcriptions \
+    -p 5432:5432 postgres:16
+  ```
+  The schema (one `transcriptions` table) is created automatically on
+  server startup if it doesn't exist.
 - **Frontend:** React (JavaScript, via Vite) — source in `frontend/`,
   built to static assets in `public/`, which Express serves directly.
 - **Speech-to-Text (real-time, multilingual, cross-browser):** The
@@ -55,11 +61,27 @@ operations through a dashboard.
   Without this, the server starts fine (the REST/CRUD API still works)
   but the `/stream` WebSocket will immediately reply with an error.
 
-- **Text-to-Speech:** Browser's built-in `SpeechSynthesisUtterance` API
-  (free/open, no external dependency, and broadly supported — voice
-  availability can vary slightly by OS/browser). Any 3rd-party TTS (e.g.
-  an open-source model like Coqui TTS or Piper) can be swapped in
-  server-side by adding a `/api/tts` route that returns audio instead.
+- **Text-to-Speech:** Server-side via **Deepgram** (`backend/server.js`'s
+  `/api/tts` route), so playback doesn't depend on what voices happen to
+  be installed on the user's OS/browser (the browser's native
+  `SpeechSynthesisUtterance` API was tried first, but most systems have no
+  Hindi voice installed at all, so Hindi playback silently failed). Mixed
+  Hinglish text is split by script (Devanagari vs. Latin) on the frontend
+  (`frontend/src/speak.js`) and each segment is sent to `/api/tts`
+  separately, so Hindi and English portions each get the right voice.
+  Deepgram's Aura/Aura-2 models cover en/es/fr/de/it/ja/nl on a standard
+  account; Hindi is served via a Flux TTS model (`flux-ajay-hi`) — Flux
+  models are callable directly even though they don't appear in Deepgram's
+  `/v1/models` listing. If the server call ever fails, the frontend falls
+  back to the browser's built-in voice for that segment and surfaces a
+  status message rather than failing silently.
+
+  This uses the same `DEEPGRAM_API_KEY` as the STT relay — no extra
+  setup needed beyond what's already required above. (Deepgram's TTS is a
+  3rd-party API, not an open-source model — the assignment lists
+  open-source as *preferred* but allows any 3rd-party API. An actual
+  open-source option like Coqui TTS or Piper could be swapped in instead
+  by changing just this one route.)
 
 ## Features implemented
 
@@ -81,7 +103,7 @@ operations through a dashboard.
 assignment1_realtime_transcription/
 ├── backend/
 │   ├── server.js        # Express REST CRUD API + WebSocket relay to Deepgram
-│   ├── db.js             # SQLite schema/connection
+│   ├── db.js             # PostgreSQL pool/schema
 │   ├── .env.example      # DEEPGRAM_API_KEY template
 │   └── package.json
 ├── frontend/              # React (JS) source — Vite project
@@ -107,6 +129,15 @@ Build the frontend once (or after any UI change):
 cd frontend
 npm install
 npm run build        # outputs static assets into ../public
+```
+
+Start a local PostgreSQL instance (skip if you already have one and set
+`DATABASE_URL` in `.env` instead):
+
+```bash
+docker run -d --name realtime-transcription-pg \
+  -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=transcriptions \
+  -p 5432:5432 postgres:16
 ```
 
 Then run the backend, which serves `public/` and the API/WebSocket:
